@@ -1,0 +1,117 @@
+# Docker Compose configuration for MindEase with Ollama support
+version: "3.8"
+
+services:
+  # Ollama service for local LLM hosting
+  ollama:
+    image: ollama/ollama:latest
+    container_name: mindease-ollama
+    ports:
+      - "11434:11434"
+    volumes:
+      - ollama_data:/root/.ollama
+      - ./models:/models # For custom model storage
+    environment:
+      - OLLAMA_HOST=0.0.0.0
+      - OLLAMA_ORIGINS=*
+    restart: unless-stopped
+    # Uncomment if you have NVIDIA GPU support
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+    networks:
+      - mindease-network
+
+  # MindEase Backend
+  backend:
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    container_name: mindease-backend
+    ports:
+      - "8000:8000"
+    volumes:
+      - ./backend:/app
+      - backend_uploads:/app/uploads
+    environment:
+      # Ollama configuration
+      - OLLAMA_URL=http://ollama:11434
+      - OLLAMA_MODEL=llama3.2
+      - OLLAMA_TIMEOUT=60
+
+      # TTS/STT configuration
+      - USE_TTS=true
+      - USE_STT=true
+      - TTS_ENGINE=gtts
+      - STT_MODEL_SIZE=tiny
+
+      # General configuration
+      - BACKEND_CORS_ORIGINS=http://localhost:3000,http://localhost:8080
+      - DEVICE=cpu
+
+      # Development settings
+      - DEBUG=true
+    depends_on:
+      - ollama
+    restart: unless-stopped
+    networks:
+      - mindease-network
+
+  # MindEase Frontend
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+    container_name: mindease-frontend
+    ports:
+      - "3000:3000"
+    volumes:
+      - ./frontend:/app
+      - /app/node_modules
+    environment:
+      - REACT_APP_API_URL=http://localhost:8000
+      - REACT_APP_WS_URL=ws://localhost:8000
+    depends_on:
+      - backend
+    restart: unless-stopped
+    networks:
+      - mindease-network
+
+  # Ollama Model Downloader (runs once to download models)
+  model-downloader:
+    image: ollama/ollama:latest
+    container_name: mindease-model-downloader
+    volumes:
+      - ollama_data:/root/.ollama
+    environment:
+      - OLLAMA_HOST=ollama:11434
+    command: >
+      sh -c "
+        echo 'Waiting for Ollama to be ready...' &&
+        until curl -f http://ollama:11434/api/tags; do
+          echo 'Ollama not ready, waiting...'
+          sleep 5
+        done &&
+        echo 'Ollama is ready! Downloading models...' &&
+        ollama pull llama3.2 &&
+        echo 'Models downloaded successfully!'
+      "
+    depends_on:
+      - ollama
+    restart: "no"
+    networks:
+      - mindease-network
+
+volumes:
+  ollama_data:
+    driver: local
+  backend_uploads:
+    driver: local
+
+networks:
+  mindease-network:
+    driver: bridge
